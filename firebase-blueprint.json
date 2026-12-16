@@ -1,0 +1,310 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Produk sikat gigi miswak Mizuha dengan harga, deskripsi, foto, dan stok per warna.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "tagline": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1000
+        },
+        "highlights": {
+          "type": "array",
+          "description": "Daftar keunggulan produk (maksimal 6 poin)."
+        },
+        "price": {
+          "type": "integer",
+          "description": "Harga produk dalam Rupiah (1000 - 10000000)."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 500
+        },
+        "colors": {
+          "type": "array",
+          "description": "Daftar pilihan warna yang tersedia (maksimal 10 warna)."
+        },
+        "stockByColor": {
+          "type": "object",
+          "description": "Peta jumlah stok non-negatif per warna."
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "tagline",
+        "description",
+        "highlights",
+        "price",
+        "imageUrl",
+        "colors",
+        "stockByColor",
+        "isActive",
+        "sortOrder",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Pesanan pelanggan dari halaman publik maupun data demo admin.",
+      "type": "object",
+      "properties": {
+        "orderCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^MSW-[A-Z0-9]{4,12}$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "productId": {
+          "type": "string",
+          "enum": ["miswak-regular", "smart-miswak", "portable-miswak"],
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "color": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "unitPrice": {
+          "type": "integer"
+        },
+        "totalPrice": {
+          "type": "integer"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Menunggu", "Dikonfirmasi", "Dikirim", "Batal"]
+        },
+        "stockDeducted": {
+          "type": "boolean"
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "orderDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orderCode",
+        "customerName",
+        "city",
+        "productId",
+        "productName",
+        "color",
+        "quantity",
+        "unitPrice",
+        "totalPrice",
+        "notes",
+        "status",
+        "stockDeducted",
+        "isDemo",
+        "orderDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StockLog": {
+      "title": "StockLog",
+      "description": "Riwayat keluar-masuk stok impor Jepang, konfirmasi pesanan, dan pembatalan.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "enum": ["miswak-regular", "smart-miswak", "portable-miswak"],
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 80
+        },
+        "color": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Masuk", "Keluar", "Kembali"]
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "previousStock": {
+          "type": "integer"
+        },
+        "newStock": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "orderCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "logDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "productId",
+        "productName",
+        "color",
+        "type",
+        "quantity",
+        "previousStock",
+        "newStock",
+        "reason",
+        "orderCode",
+        "isDemo",
+        "logDate",
+        "createdAt"
+      ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Pengaturan operasional admin termasuk lama impor, stok pengaman, dan WhatsApp.",
+      "type": "object",
+      "properties": {
+        "whatsappNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 18,
+          "pattern": "^62[0-9]{8,14}$"
+        },
+        "leadTimeDays": {
+          "type": "integer"
+        },
+        "safetyStock": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "whatsappNumber",
+        "leadTimeDays",
+        "safetyStock",
+        "updatedAt"
+      ]
+    },
+    "PublicStoreConfig": {
+      "title": "PublicStoreConfig",
+      "description": "Nomor WhatsApp publik toko untuk tombol konfirmasi pesanan.",
+      "type": "object",
+      "properties": {
+        "whatsappNumber": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 18,
+          "pattern": "^62[0-9]{8,14}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["whatsappNumber", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Katalog produk sikat gigi miswak Mizuha."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Data pesanan pelanggan dan demo (PII pelanggan hanya boleh dibaca admin)."
+    },
+    "/stockLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StockLog" },
+      "description": "Catatan riwayat keluar-masuk stok."
+    },
+    "/storeSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Konfigurasi ROP (lama impor dan stok pengaman) serta nomor WhatsApp."
+    },
+    "/publicConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PublicStoreConfig" },
+      "description": "Nomor WhatsApp toko yang dapat dibaca publik saat memesan."
+    }
+  }
+}

@@ -1,0 +1,223 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Tolak semua akses yang tidak didefinisikan secara eksplisit
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPrimaryAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'dimasfajarnaufal@gmail.com';
+    }
+
+    function isAdmin() {
+      return isPrimaryAdmin();
+    }
+
+    function isValidDateString(d) {
+      return d is string
+        && d.size() == 10
+        && d.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidProductId(pid) {
+      return pid is string
+        && pid.size() >= 2
+        && pid.size() <= 40
+        && pid in ['miswak-regular', 'smart-miswak', 'portable-miswak'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'tagline', 'description', 'highlights',
+          'price', 'imageUrl', 'colors', 'stockByColor',
+          'isActive', 'sortOrder', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'tagline', 'description', 'highlights',
+          'price', 'imageUrl', 'colors', 'stockByColor',
+          'isActive', 'sortOrder', 'updatedAt'
+        ])
+        && isValidProductId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 140
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1000
+        && data.highlights is list && data.highlights.size() >= 1 && data.highlights.size() <= 6
+        && data.highlights[0] is string && data.highlights[0].size() <= 160
+        && data.price is int && data.price >= 1000 && data.price <= 10000000
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 500
+        && data.colors is list && data.colors.size() >= 1 && data.colors.size() <= 10
+        && data.colors[0] is string && data.colors[0].size() >= 2 && data.colors[0].size() <= 40
+        && data.stockByColor is map
+        && data.stockByColor.size() >= 1 && data.stockByColor.size() <= 10
+        && data.isActive is bool
+        && data.sortOrder is int && data.sortOrder >= 1 && data.sortOrder <= 100
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOrderFields(data) {
+      return data.keys().hasAll([
+          'orderCode', 'customerName', 'city', 'productId', 'productName',
+          'color', 'quantity', 'unitPrice', 'totalPrice', 'notes',
+          'status', 'stockDeducted', 'isDemo', 'orderDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderCode', 'customerName', 'city', 'productId', 'productName',
+          'color', 'quantity', 'unitPrice', 'totalPrice', 'notes',
+          'status', 'stockDeducted', 'isDemo', 'orderDate', 'createdAt', 'updatedAt'
+        ])
+        && data.orderCode is string && data.orderCode.size() >= 6 && data.orderCode.size() <= 20
+        && data.orderCode.matches('^MSW-[A-Z0-9]{4,12}$')
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 100
+        && isValidProductId(data.productId)
+        && data.productName is string && data.productName.size() >= 3 && data.productName.size() <= 80
+        && data.color is string && data.color.size() >= 2 && data.color.size() <= 40
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 200
+        && data.unitPrice is int && data.unitPrice >= 1000 && data.unitPrice <= 10000000
+        && data.totalPrice is int && data.totalPrice == data.unitPrice * data.quantity
+        && data.notes is string && data.notes.size() <= 500
+        && data.status is string && data.status in ['Menunggu', 'Dikonfirmasi', 'Dikirim', 'Batal']
+        && data.stockDeducted is bool
+        && data.isDemo is bool
+        && isValidDateString(data.orderDate)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPublicOrderCreate(data) {
+      return isValidOrderFields(data)
+        && data.status == 'Menunggu'
+        && data.stockDeducted == false
+        && data.isDemo == false
+        && data.createdAt == request.time
+        && (
+          !exists(/databases/$(database)/documents/products/$(data.productId))
+          || (
+            get(/databases/$(database)/documents/products/$(data.productId)).data.price == data.unitPrice
+            && data.color in get(/databases/$(database)/documents/products/$(data.productId)).data.colors
+          )
+        );
+    }
+
+    function isValidStockLog(data) {
+      return data.keys().hasAll([
+          'productId', 'productName', 'color', 'type', 'quantity',
+          'previousStock', 'newStock', 'reason', 'orderCode',
+          'isDemo', 'logDate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productName', 'color', 'type', 'quantity',
+          'previousStock', 'newStock', 'reason', 'orderCode',
+          'isDemo', 'logDate', 'createdAt'
+        ])
+        && isValidProductId(data.productId)
+        && data.productName is string && data.productName.size() >= 3 && data.productName.size() <= 80
+        && data.color is string && data.color.size() >= 2 && data.color.size() <= 40
+        && data.type is string && data.type in ['Masuk', 'Keluar', 'Kembali']
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 10000
+        && data.previousStock is int && data.previousStock >= 0 && data.previousStock <= 1000000
+        && data.newStock is int && data.newStock >= 0 && data.newStock <= 1000000
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 200
+        && data.orderCode is string && data.orderCode.size() <= 20
+        && data.isDemo is bool
+        && isValidDateString(data.logDate)
+        && data.createdAt == request.time;
+    }
+
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll(['whatsappNumber', 'leadTimeDays', 'safetyStock', 'updatedAt'])
+        && data.keys().hasOnly(['whatsappNumber', 'leadTimeDays', 'safetyStock', 'updatedAt'])
+        && data.whatsappNumber is string
+        && data.whatsappNumber.size() >= 10 && data.whatsappNumber.size() <= 18
+        && data.whatsappNumber.matches('^62[0-9]{8,14}$')
+        && data.leadTimeDays is int && data.leadTimeDays >= 1 && data.leadTimeDays <= 180
+        && data.safetyStock is int && data.safetyStock >= 0 && data.safetyStock <= 5000
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPublicStoreConfig(data) {
+      return data.keys().hasAll(['whatsappNumber', 'updatedAt'])
+        && data.keys().hasOnly(['whatsappNumber', 'updatedAt'])
+        && data.whatsappNumber is string
+        && data.whatsappNumber.size() >= 10 && data.whatsappNumber.size() <= 18
+        && data.whatsappNumber.matches('^62[0-9]{8,14}$')
+        && data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // Katalog Produk: publik boleh baca dan daftar produk aktif; admin boleh kelola penuh
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.isActive == true;
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
+      allow update: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // Pesanan: publik hanya boleh membuat pesanan baru berstatus Menunggu; baca/ubah/hapus khusus admin
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) && (
+        isValidPublicOrderCreate(incoming())
+        || (isAdmin() && isValidOrderFields(incoming()) && incoming().createdAt == request.time)
+      );
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrderFields(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().orderCode == existing().orderCode
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'stockDeducted', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Riwayat Keluar-Masuk Stok: khusus admin
+    match /stockLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) && isValidStockLog(incoming());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+
+    // Pengaturan Operasional Toko (ROP & WhatsApp): khusus admin
+    match /storeSettings/{settingId} {
+      allow get: if isAdmin() && isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isAdmin() && settingId == 'config' && isValidStoreSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Konfigurasi WhatsApp Publik: publik hanya boleh get dokumen 'store'
+    match /publicConfig/{configId} {
+      allow get: if configId == 'store';
+      allow list: if false;
+      allow create, update: if isAdmin() && configId == 'store' && isValidPublicStoreConfig(incoming());
+      allow delete: if false;
+    }
+  }
+}

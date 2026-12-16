@@ -1,0 +1,6 @@
+{
+  "name": "Miswak Smart Commerce",
+  "description": "Aplikasi e-commerce dan manajemen stok UMKM sikat gigi miswak Mizuha dari Jepang dengan kuis rekomendasi varian, pemesanan WhatsApp otomatis, serta dasbor admin dan ROP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
