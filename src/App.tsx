@@ -23,10 +23,14 @@ import {
 } from './lib/firestoreService';
 import { Product, ProductId } from './types/commerce';
 
+function getRouteFromPath(pathname: string): 'store' | 'admin' {
+  const basePath = import.meta.env.BASE_URL;
+  const appPath = pathname.slice(basePath === '/' ? 0 : basePath.length - 1);
+  return appPath.startsWith('/admin') ? 'admin' : 'store';
+}
+
 export default function App() {
-  const [route, setRoute] = useState<'store' | 'admin'>(() =>
-    window.location.pathname.startsWith('/admin') ? 'admin' : 'store',
-  );
+  const [route, setRoute] = useState<'store' | 'admin'>(() => getRouteFromPath(window.location.pathname));
   const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [whatsappNumber, setWhatsappNumber] = useState(DEFAULT_STORE_SETTINGS.whatsappNumber);
@@ -60,7 +64,7 @@ export default function App() {
 
   useEffect(() => {
     const handlePopState = () => {
-      setRoute(window.location.pathname.startsWith('/admin') ? 'admin' : 'store');
+      setRoute(getRouteFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -77,7 +81,7 @@ export default function App() {
   }, []);
 
   const navigateTo = (target: 'store' | 'admin') => {
-    const nextPath = target === 'admin' ? '/admin' : '/';
+    const nextPath = target === 'admin' ? `${import.meta.env.BASE_URL}admin` : import.meta.env.BASE_URL;
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
@@ -227,7 +231,7 @@ export default function App() {
               Rekomendasi
             </a>
             <a
-              href="/admin"
+              href={`${import.meta.env.BASE_URL}admin`}
               onClick={(e) => {
                 e.preventDefault();
                 handleAdminEntryClick();

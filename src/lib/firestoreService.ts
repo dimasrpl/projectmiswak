@@ -19,6 +19,7 @@ import {
   DEFAULT_PRODUCTS,
   DEFAULT_STORE_SETTINGS,
   formatDateString,
+  resolveAssetUrl,
 } from '../data/catalogDefaults';
 import {
   Order,
@@ -50,7 +51,7 @@ function sanitizeProduct(raw: Record<string, unknown>, docId: string): Product {
   const rawImage = typeof raw.imageUrl === 'string' ? raw.imageUrl : fallback.imageUrl;
   const resolvedImage = rawImage.startsWith('/src/assets/images/product_')
     ? fallback.imageUrl
-    : rawImage;
+    : resolveAssetUrl(rawImage);
   return {
     id: (raw.id as ProductId) ?? fallback.id,
     name: typeof raw.name === 'string' ? raw.name : fallback.name,
