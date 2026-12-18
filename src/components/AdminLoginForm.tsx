@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { BRAND_LOGO_IMAGE } from '../data/catalogDefaults';
+import { apiUrl } from '../lib/adminApi';
 import { auth, googleProvider } from '../lib/firebase';
 import {
   performSecureLogout,
@@ -89,7 +90,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     setHumanGateToken('');
     setCaptchaAnswer('');
     try {
-      const statusRes = await fetch('/api/auth/attempt-status');
+      const statusRes = await fetch(apiUrl('/api/auth/attempt-status'));
       if (statusRes.ok) {
         const statusData = (await statusRes.json()) as {
           locked?: boolean;
@@ -103,7 +104,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
         }
       }
 
-      const res = await fetch(`/api/auth/captcha?t=${Date.now()}`);
+      const res = await fetch(apiUrl(`/api/auth/captcha?t=${Date.now()}`));
       const data = (await res.json().catch(() => ({}))) as {
         challengeId?: string;
         imageUrl?: string;
@@ -125,7 +126,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
 
       if (res.ok && data.challengeId && data.imageUrl) {
         setChallengeId(data.challengeId);
-        setCaptchaImageUrl(data.imageUrl);
+        setCaptchaImageUrl(apiUrl(data.imageUrl));
         setLockSecondsLeft(0);
       }
     } catch {
@@ -177,7 +178,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
 
     setVerifyingCaptcha(true);
     try {
-      const res = await fetch('/api/auth/captcha/verify', {
+      const res = await fetch(apiUrl('/api/auth/captcha/verify'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -256,6 +257,20 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       : 'Terjadi kendala saat proses masuk.';
   };
 
+  const safelyReportFailedLoginAttempt = async (
+    params: Parameters<typeof reportFailedLoginAttempt>[0],
+  ) => {
+    try {
+      return await reportFailedLoginAttempt(params);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Backend keamanan tidak dapat dihubungi.';
+      console.error('Gagal mencatat percobaan login:', error);
+      setAuthError(`Backend keamanan gagal mencatat percobaan login: ${message}`);
+      return null;
+    }
+  };
+
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -294,12 +309,13 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
           verification.code === 'EMAIL_NOT_VERIFIED'
             ? 'unverified_email'
             : 'unauthorized_account';
-        const lockInfo = await reportFailedLoginAttempt({
+        const lockInfo = await safelyReportFailedLoginAttempt({
           email: cred.user.email ?? cleanEmail,
           outcome,
           method: 'email',
           reason: verification.error ?? 'Akses admin ditolak.',
         });
+        if (!lockInfo) return;
         if (lockInfo.locked) {
           setLockSecondsLeft(lockInfo.retryAfterSeconds);
         }
@@ -314,12 +330,13 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       onSuccess?.();
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
-      const lockInfo = await reportFailedLoginAttempt({
+      const lockInfo = await safelyReportFailedLoginAttempt({
         email: cleanEmail,
         outcome: 'login_failed',
         method: 'email',
         reason: msg,
       });
+      if (!lockInfo) return;
       if (lockInfo.locked) {
         setLockSecondsLeft(lockInfo.retryAfterSeconds);
       } else {
@@ -374,12 +391,13 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
           verification.code === 'EMAIL_NOT_VERIFIED'
             ? 'unverified_email'
             : 'unauthorized_account';
-        const lockInfo = await reportFailedLoginAttempt({
+        const lockInfo = await safelyReportFailedLoginAttempt({
           email: cred.user.email,
           outcome,
           method: 'google',
           reason: verification.error ?? 'Akses admin Google ditolak.',
         });
+        if (!lockInfo) return;
         if (lockInfo.locked) {
           setLockSecondsLeft(lockInfo.retryAfterSeconds);
         }
@@ -398,12 +416,13 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
           : '';
       const msg = mapFirebaseAuthError(err);
       if (code !== 'auth/popup-blocked' && code !== 'auth/popup-closed-by-user') {
-        const lockInfo = await reportFailedLoginAttempt({
+        const lockInfo = await safelyReportFailedLoginAttempt({
           email: '',
           outcome: 'login_failed',
           method: 'google',
           reason: msg,
         });
+        if (!lockInfo) return;
         if (lockInfo.locked) {
           setLockSecondsLeft(lockInfo.retryAfterSeconds);
         } else {

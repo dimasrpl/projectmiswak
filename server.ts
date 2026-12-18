@@ -16,6 +16,12 @@ const HUMAN_GATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_FAILED_ATTEMPTS = 5;
+const allowedOrigins = new Set(
+  (process.env.ALLOWED_ORIGINS || 'https://dimasrpl.github.io,http://localhost:3000')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+);
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -455,6 +461,24 @@ export async function createApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '600');
+      res.setHeader('Vary', 'Origin');
+    } else if (origin) {
+      res.status(403).json({ error: 'Origin tidak diizinkan.' });
+      return;
+    }
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '32kb' }));
 
   // Defensive security headers (compatible with AI Studio iframe preview)
@@ -469,6 +493,10 @@ export async function createApp() {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     }
     next();
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ status: 'ok' });
   });
 
   // 1. Issue Manual CAPTCHA challenge

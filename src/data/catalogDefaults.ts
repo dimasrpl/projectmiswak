@@ -9,6 +9,19 @@ export function resolveAssetUrl(path: string): string {
   return `${import.meta.env.BASE_URL}${path.slice(1)}`;
 }
 
+export function sanitizeImageUrl(path: string): string {
+  const trimmedPath = path.trim();
+  if (trimmedPath.startsWith('/assets/') || trimmedPath.startsWith('/src/assets/')) {
+    return resolveAssetUrl(trimmedPath);
+  }
+  try {
+    const url = new URL(trimmedPath);
+    return url.protocol === 'https:' ? url.toString() : BRAND_LOGO_IMAGE;
+  } catch {
+    return BRAND_LOGO_IMAGE;
+  }
+}
+
 export const BRAND_LOGO_IMAGE = resolveAssetUrl('/assets/aistudio/image_339e1463.png');
 export const HERO_BANNER_IMAGE = resolveAssetUrl('/src/assets/images/hero_three_products_1797308101946.jpg');
 export const EDU_SIWAK_IMAGE = resolveAssetUrl('/src/assets/images/edu_siwak_botanical_1797249591550.jpg');

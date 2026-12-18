@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AdminPage } from './components/AdminPage';
 import { CatalogSection } from './components/CatalogSection';
 import { EducationSection } from './components/EducationSection';
 import { HeroSection } from './components/HeroSection';
@@ -14,14 +15,16 @@ import {
 import { fetchActiveProducts, fetchPublicWhatsAppNumber } from './lib/firestoreService';
 import { Product, ProductId } from './types/commerce';
 
-function isAdminPath(pathname: string): boolean {
+function getRouteFromPath(pathname: string): 'store' | 'admin' {
   const basePath = import.meta.env.BASE_URL;
   const appPath = pathname.slice(basePath === '/' ? 0 : basePath.length - 1);
-  return appPath.startsWith('/admin');
+  return appPath.startsWith('/admin') ? 'admin' : 'store';
 }
 
 export default function App() {
-  const [adminNotice, setAdminNotice] = useState(() => isAdminPath(window.location.pathname));
+  const [route, setRoute] = useState<'store' | 'admin'>(() =>
+    getRouteFromPath(window.location.pathname),
+  );
   const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [whatsappNumber, setWhatsappNumber] = useState(DEFAULT_STORE_SETTINGS.whatsappNumber);
@@ -50,10 +53,19 @@ export default function App() {
   }, [loadPublicData]);
 
   useEffect(() => {
-    const handlePopState = () => setAdminNotice(isAdminPath(window.location.pathname));
+    const handlePopState = () => setRoute(getRouteFromPath(window.location.pathname));
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  const navigateTo = (target: 'store' | 'admin') => {
+    const nextPath = target === 'admin' ? `${import.meta.env.BASE_URL}admin` : import.meta.env.BASE_URL;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setRoute(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const scrollToSection = (sectionId: string) => {
     const el = document.getElementById(sectionId);
@@ -83,20 +95,12 @@ export default function App() {
     isRecommended: selectionSource === 'rekomendasi',
   });
 
-  if (adminNotice) {
+  if (route === 'admin') {
     return (
-      <main className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[#FBFAF7] px-6 text-center text-[#17241D]">
-        <h1 className="font-display text-3xl">Panel Admin belum tersedia</h1>
-        <p className="max-w-lg text-sm leading-6 text-[#526158]">
-          Panel Admin memerlukan backend server dan belum dapat digunakan di GitHub Pages.
-        </p>
-        <a
-          href={import.meta.env.BASE_URL}
-          className="rounded-full bg-[#143628] px-5 py-3 text-sm font-medium text-[#FBFAF7]"
-        >
-          Kembali ke toko
-        </a>
-      </main>
+      <AdminPage
+        onBackToStore={() => navigateTo('store')}
+        onProductsChanged={() => void loadPublicData()}
+      />
     );
   }
 
@@ -198,9 +202,13 @@ export default function App() {
             </a>
             <a
               href={`${import.meta.env.BASE_URL}admin`}
+              onClick={(event) => {
+                event.preventDefault();
+                navigateTo('admin');
+              }}
               className="hover:text-[#FBFAF7] transition-colors"
             >
-              Panel Admin <span className="text-[10px] text-[#D6D1C4]">(belum tersedia)</span>
+              Panel Admin
             </a>
           </div>
         </div>

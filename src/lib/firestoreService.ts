@@ -1,4 +1,4 @@
-import { User } from 'firebase/auth';
+import { User, signOut } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -29,7 +29,137 @@ import {
   StockLog,
   StoreSettings,
 } from '../types/commerce';
+import { AdminApiError, apiUrl, fetchAdminApi } from './adminApi';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+
+export interface SecurityAuditEvent {
+  id: string;
+  timestamp: string;
+  outcome:
+    | 'login_success'
+    | 'login_failed'
+    | 'captcha_failed'
+    | 'bot_honeypot_blocked'
+    | 'unauthorized_account'
+    | 'unverified_email'
+    | 'rate_limited'
+    | 'session_expired'
+    | 'admin_logout';
+  method: 'email' | 'google' | 'captcha' | 'session';
+  maskedEmail: string;
+  ip: string;
+  detail: string;
+}
+
+interface AdminSessionResult {
+  authorized: boolean;
+  code?: string;
+  error?: string;
+  sessionExpiresAt?: number;
+}
+
+interface LoginAttemptResult {
+  locked: boolean;
+  retryAfterSeconds: number;
+  remainingAttempts: number;
+  error?: string;
+}
+
+let verifiedAdminSessionExpiresAt = 0;
+
+export async function verifyAdminSessionWithServer(
+  user: User,
+  options: {
+    mode: 'login' | 'refresh';
+    method?: 'email' | 'google';
+    humanGateToken?: string;
+    forceTokenRefresh?: boolean;
+  },
+): Promise<AdminSessionResult> {
+  try {
+    const result = await fetchAdminApi<AdminSessionResult>(
+      '/api/admin/verify-session',
+      user,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: options.mode,
+          method: options.method,
+          humanGateToken: options.humanGateToken,
+        }),
+      },
+      options.forceTokenRefresh,
+    );
+    verifiedAdminSessionExpiresAt = result.authorized ? result.sessionExpiresAt ?? 0 : 0;
+    return result;
+  } catch (error) {
+    verifiedAdminSessionExpiresAt = 0;
+    if (error instanceof AdminApiError) {
+      return {
+        authorized: false,
+        code: error.code,
+        error: error.message,
+      };
+    }
+    return {
+      authorized: false,
+      code: 'SERVER_UNAVAILABLE',
+      error: error instanceof Error ? error.message : 'Backend admin tidak dapat dihubungi.',
+    };
+  }
+}
+
+export async function reportFailedLoginAttempt(params: {
+  email?: string | null;
+  outcome: 'unauthorized_account' | 'unverified_email' | 'login_failed';
+  method: 'email' | 'google';
+  reason?: string;
+}): Promise<LoginAttemptResult> {
+  const response = await fetch(apiUrl('/api/auth/login-attempt'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const result = (await response.json().catch(() => ({}))) as Partial<LoginAttemptResult>;
+  if (!response.ok && response.status !== 429) {
+    throw new Error(result.error || `Pencatatan percobaan login gagal (${response.status}).`);
+  }
+  return {
+    locked: Boolean(result.locked),
+    retryAfterSeconds: Number(result.retryAfterSeconds ?? 0),
+    remainingAttempts: Number(result.remainingAttempts ?? 0),
+    error: result.error,
+  };
+}
+
+export function getVerifiedAdminSessionExpiresAt(): number {
+  return verifiedAdminSessionExpiresAt;
+}
+
+export async function performSecureLogout(): Promise<void> {
+  const user = auth.currentUser;
+  verifiedAdminSessionExpiresAt = 0;
+  try {
+    if (user) {
+      await fetchAdminApi<{ ok: boolean }>('/api/admin/logout', user, { method: 'POST' });
+    }
+  } catch (error) {
+    console.error('Gagal mencabut sesi admin di server:', error);
+  } finally {
+    await signOut(auth);
+  }
+}
+
+export async function fetchAdminSecurityLogs(): Promise<{
+  events: SecurityAuditEvent[];
+  activeLockouts: number;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Sesi admin tidak ditemukan. Silakan masuk kembali.');
+  }
+  return fetchAdminApi('/api/admin/security-logs', user);
+}
 
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
