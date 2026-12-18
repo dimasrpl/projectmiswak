@@ -38,14 +38,12 @@ export interface SecurityAuditEvent {
   outcome:
     | 'login_success'
     | 'login_failed'
-    | 'captcha_failed'
-    | 'bot_honeypot_blocked'
     | 'unauthorized_account'
     | 'unverified_email'
     | 'rate_limited'
     | 'session_expired'
     | 'admin_logout';
-  method: 'email' | 'google' | 'captcha' | 'session';
+  method: 'email' | 'google' | 'session';
   maskedEmail: string;
   ip: string;
   detail: string;
@@ -72,7 +70,6 @@ export async function verifyAdminSessionWithServer(
   options: {
     mode: 'login' | 'refresh';
     method?: 'email' | 'google';
-    humanGateToken?: string;
     forceTokenRefresh?: boolean;
   },
 ): Promise<AdminSessionResult> {
@@ -85,7 +82,6 @@ export async function verifyAdminSessionWithServer(
         body: JSON.stringify({
           mode: options.mode,
           method: options.method,
-          humanGateToken: options.humanGateToken,
         }),
       },
       options.forceTokenRefresh,

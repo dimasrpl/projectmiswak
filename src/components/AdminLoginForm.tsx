@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   User,
   sendEmailVerification,
@@ -7,16 +7,13 @@ import {
 } from 'firebase/auth';
 import {
   ArrowLeft,
-  CheckCircle2,
   Eye,
   EyeOff,
   Lock,
   LogIn,
   LogOut,
   Mail,
-  RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import { BRAND_LOGO_IMAGE } from '../data/catalogDefaults';
@@ -58,17 +55,8 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
   const [authError, setAuthError] = useState('');
   const [infoMessage, setInfoMessage] = useState(sessionNotice || '');
   const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
-  const [needsCaptchaOnly, setNeedsCaptchaOnly] = useState(false);
   const [checkingAccess, setCheckingAccess] = useState(Boolean(user));
 
-  // Manual CAPTCHA + Bot Defense state
-  const [challengeId, setChallengeId] = useState('');
-  const [captchaImageUrl, setCaptchaImageUrl] = useState('');
-  const [captchaAnswer, setCaptchaAnswer] = useState('');
-  const [honeypot, setHoneypot] = useState('');
-  const [humanGateToken, setHumanGateToken] = useState('');
-  const [loadingCaptcha, setLoadingCaptcha] = useState(false);
-  const [verifyingCaptcha, setVerifyingCaptcha] = useState(false);
   const [lockSecondsLeft, setLockSecondsLeft] = useState(0);
 
   useEffect(() => {
@@ -85,10 +73,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     return () => window.clearInterval(timer);
   }, [lockSecondsLeft]);
 
-  const loadCaptchaChallenge = useCallback(async () => {
-    setLoadingCaptcha(true);
-    setHumanGateToken('');
-    setCaptchaAnswer('');
+  const loadLoginAttemptStatus = async () => {
     try {
       const statusRes = await fetch(apiUrl('/api/auth/attempt-status'));
       if (statusRes.ok) {
@@ -98,53 +83,23 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
         };
         if (statusData.locked && Number(statusData.retryAfterSeconds) > 0) {
           setLockSecondsLeft(Number(statusData.retryAfterSeconds));
-          setChallengeId('');
-          setCaptchaImageUrl('');
           return;
         }
       }
-
-      const res = await fetch(apiUrl(`/api/auth/captcha?t=${Date.now()}`));
-      const data = (await res.json().catch(() => ({}))) as {
-        challengeId?: string;
-        imageUrl?: string;
-        locked?: boolean;
-        retryAfterSeconds?: number;
-        error?: string;
-      };
-
-      if (res.status === 429 || data.locked) {
-        setLockSecondsLeft(Number(data.retryAfterSeconds ?? 900));
-        setChallengeId('');
-        setCaptchaImageUrl('');
-        setAuthError(
-          data.error ??
-            'Terlalu banyak percobaan gagal. Login dikunci sementara untuk melindungi akun admin.',
-        );
-        return;
-      }
-
-      if (res.ok && data.challengeId && data.imageUrl) {
-        setChallengeId(data.challengeId);
-        setCaptchaImageUrl(apiUrl(data.imageUrl));
-        setLockSecondsLeft(0);
-      }
+      setLockSecondsLeft(0);
     } catch {
-      setAuthError('Gagal memuat tantangan CAPTCHA dari server.');
-    } finally {
-      setLoadingCaptcha(false);
+      setAuthError('Gagal memeriksa status pembatasan login dari server.');
     }
-  }, []);
+  };
 
   useEffect(() => {
-    void loadCaptchaChallenge();
-  }, [loadCaptchaChallenge]);
+    void loadLoginAttemptStatus();
+  }, []);
 
   useEffect(() => {
     let active = true;
     if (!user) {
       setIsVerifiedAdmin(false);
-      setNeedsCaptchaOnly(false);
       setCheckingAccess(false);
       return;
     }
@@ -152,73 +107,15 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     void verifyAdminSessionWithServer(user, { mode: 'refresh' }).then((res) => {
       if (!active) return;
       setIsVerifiedAdmin(res.authorized);
-      setNeedsCaptchaOnly(!res.authorized && res.code === 'CAPTCHA_REQUIRED');
+      if (!res.authorized && res.error) {
+        setAuthError(res.error);
+      }
       setCheckingAccess(false);
     });
     return () => {
       active = false;
     };
   }, [user]);
-
-  const verifyManualCaptcha = async (): Promise<string | null> => {
-    if (humanGateToken) {
-      return humanGateToken;
-    }
-    if (lockSecondsLeft > 0) {
-      setAuthError(
-        `Akses login terkunci sementara (${formatCountdown(lockSecondsLeft)}). Silakan tunggu sebelum mencoba lagi.`,
-      );
-      return null;
-    }
-    const cleanAnswer = captchaAnswer.trim().toUpperCase();
-    if (!cleanAnswer) {
-      setAuthError('Masukkan kode CAPTCHA manual terlebih dahulu untuk verifikasi manusia.');
-      return null;
-    }
-
-    setVerifyingCaptcha(true);
-    try {
-      const res = await fetch(apiUrl('/api/auth/captcha/verify'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          challengeId,
-          answer: cleanAnswer,
-          honeypot,
-        }),
-      });
-
-      const data = (await res.json().catch(() => ({}))) as {
-        verified?: boolean;
-        humanGateToken?: string;
-        locked?: boolean;
-        retryAfterSeconds?: number;
-        expired?: boolean;
-        error?: string;
-      };
-
-      if (!res.ok || !data.verified || !data.humanGateToken) {
-        if (data.locked) {
-          setLockSecondsLeft(Number(data.retryAfterSeconds ?? 900));
-          setChallengeId('');
-          setCaptchaImageUrl('');
-        } else if (data.expired || res.status === 400 || res.status === 403) {
-          void loadCaptchaChallenge();
-        }
-        setAuthError(data.error ?? 'Kode CAPTCHA tidak sesuai.');
-        return null;
-      }
-
-      setHumanGateToken(data.humanGateToken);
-      setAuthError('');
-      return data.humanGateToken;
-    } catch {
-      setAuthError('Gagal memverifikasi CAPTCHA. Periksa koneksi Anda.');
-      return null;
-    } finally {
-      setVerifyingCaptcha(false);
-    }
-  };
 
   const mapFirebaseAuthError = (err: unknown): string => {
     const code =
@@ -246,7 +143,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       return 'Jendela login Google ditutup sebelum proses selesai.';
     }
     if (code === 'auth/popup-blocked') {
-      return 'CAPTCHA manusia sudah terverifikasi, namun browser menahan jendela popup Google. Silakan klik "Masuk dengan Google" sekali lagi.';
+      return 'Browser menahan jendela popup Google. Silakan izinkan popup lalu coba lagi.';
     }
     if (code === 'auth/unauthorized-domain') {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
@@ -291,16 +188,10 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
 
     setSubmitting(true);
     try {
-      const gateToken = await verifyManualCaptcha();
-      if (!gateToken) {
-        return;
-      }
-
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
       const verification = await verifyAdminSessionWithServer(cred.user, {
         mode: 'login',
         method: 'email',
-        humanGateToken: gateToken,
         forceTokenRefresh: true,
       });
 
@@ -320,13 +211,10 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
           setLockSecondsLeft(lockInfo.retryAfterSeconds);
         }
         setAuthError(verification.error ?? 'Akun tidak memiliki otorisasi admin.');
-        void loadCaptchaChallenge();
         return;
       }
 
       setPassword('');
-      setCaptchaAnswer('');
-      setHumanGateToken('');
       onSuccess?.();
     } catch (err) {
       const msg = mapFirebaseAuthError(err);
@@ -339,8 +227,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       if (!lockInfo) return;
       if (lockInfo.locked) {
         setLockSecondsLeft(lockInfo.retryAfterSeconds);
-      } else {
-        void loadCaptchaChallenge();
       }
       setAuthError(msg);
     } finally {
@@ -359,30 +245,12 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       return;
     }
 
-    if (!humanGateToken) {
-      if (!captchaAnswer.trim()) {
-        setAuthError(
-          'Ketik 5 karakter CAPTCHA dan klik "Verifikasi" terlebih dahulu untuk memastikan Anda bukan bot.',
-        );
-        return;
-      }
-      setSubmitting(true);
-      const verified = await verifyManualCaptcha();
-      setSubmitting(false);
-      if (!verified) {
-        return;
-      }
-      setInfoMessage('Verifikasi manusia berhasil. Silakan klik "Masuk dengan Google" untuk melanjutkan.');
-      return;
-    }
-
     setSubmitting(true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       const verification = await verifyAdminSessionWithServer(cred.user, {
         mode: 'login',
         method: 'google',
-        humanGateToken,
         forceTokenRefresh: true,
       });
 
@@ -402,12 +270,9 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
           setLockSecondsLeft(lockInfo.retryAfterSeconds);
         }
         setAuthError(verification.error ?? 'Akun Google tidak memiliki izin admin.');
-        void loadCaptchaChallenge();
         return;
       }
 
-      setCaptchaAnswer('');
-      setHumanGateToken('');
       onSuccess?.();
     } catch (err) {
       const code =
@@ -425,8 +290,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
         if (!lockInfo) return;
         if (lockInfo.locked) {
           setLockSecondsLeft(lockInfo.retryAfterSeconds);
-        } else {
-          void loadCaptchaChallenge();
         }
       }
       setAuthError(msg);
@@ -452,146 +315,10 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     }
   };
 
-  const handleContinueWithCaptcha = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    setAuthError('');
-    setInfoMessage('');
-    if (lockSecondsLeft > 0) {
-      setAuthError(
-        `Login dikunci sementara (${formatCountdown(lockSecondsLeft)}) karena terlalu banyak percobaan gagal.`,
-      );
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const gateToken = await verifyManualCaptcha();
-      if (!gateToken) return;
-      const verification = await verifyAdminSessionWithServer(user, {
-        mode: 'login',
-        method: 'email',
-        humanGateToken: gateToken,
-      });
-      if (!verification.authorized) {
-        setAuthError(verification.error ?? 'Verifikasi sesi admin gagal.');
-        void loadCaptchaChallenge();
-        return;
-      }
-      setNeedsCaptchaOnly(false);
-      setIsVerifiedAdmin(true);
-      setCaptchaAnswer('');
-      setHumanGateToken('');
-      onSuccess?.();
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const renderManualCaptchaBox = () => (
-    <div className="rounded-xl border border-[#E6DFD0] bg-[#FAF8F3] p-3.5 space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#163B2C]">
-          <ShieldCheck className="w-4 h-4 text-[#A88022]" />
-          CAPTCHA
-        </span>
-        <button
-          type="button"
-          disabled={loadingCaptcha || submitting || lockSecondsLeft > 0}
-          onClick={() => void loadCaptchaChallenge()}
-          title="Muat ulang kode CAPTCHA"
-          aria-label="Muat ulang kode CAPTCHA"
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4A5D53] hover:text-[#163B2C] disabled:opacity-50 cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loadingCaptcha ? 'animate-spin' : ''}`} />
-          Ganti Kode
-        </button>
-      </div>
-
-      {humanGateToken ? (
-        <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-            Verifikasi manusia berhasil
-          </span>
-          <span className="font-mono text-[11px] text-emerald-700">Siap masuk</span>
-        </div>
-      ) : (
-        <>
-          <div className="flex items-center justify-center rounded-lg border border-[#D4CBB8] bg-white p-1.5 min-h-[68px]">
-            {captchaImageUrl ? (
-              <img
-                src={captchaImageUrl}
-                alt="Tantangan CAPTCHA keamanan"
-                className="h-14 w-auto select-none"
-                draggable={false}
-              />
-            ) : (
-              <span className="text-xs text-[#596D62]">
-                {lockSecondsLeft > 0
-                  ? 'CAPTCHA terkunci sementara'
-                  : 'Memuat gambar kode...'}
-              </span>
-            )}
-          </div>
-
-          <div
-            aria-hidden="true"
-            className="absolute -left-[9999px] w-px h-px overflow-hidden opacity-0 pointer-events-none"
-          >
-            <label htmlFor={`bot-trap-${mode}`}>Website Perusahaan</label>
-            <input
-              id={`bot-trap-${mode}`}
-              type="text"
-              name="company_website"
-              tabIndex={-1}
-              autoComplete="off"
-              value={honeypot}
-              onChange={(e) => setHoneypot(e.target.value)}
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <input
-              id={`admin-captcha-${mode}`}
-              type="text"
-              inputMode="text"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={8}
-              disabled={lockSecondsLeft > 0 || !challengeId}
-              value={captchaAnswer}
-              onChange={(e) =>
-                setCaptchaAnswer(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
-              }
-              placeholder="Ketik 5 karakter di atas"
-              aria-label="Masukkan kode CAPTCHA manual"
-              className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D4CBB8] bg-white font-mono text-sm tracking-widest uppercase text-[#15241D] focus:outline-none focus:border-[#163B2C]"
-            />
-            <button
-              type="button"
-              disabled={
-                verifyingCaptcha ||
-                loadingCaptcha ||
-                lockSecondsLeft > 0 ||
-                captchaAnswer.trim().length < 4
-              }
-              onClick={() => void verifyManualCaptcha()}
-              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#163B2C] bg-white text-xs font-semibold text-[#163B2C] hover:bg-[#163B2C] hover:text-[#FAF8F3] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              {verifyingCaptcha ? 'Cek...' : 'Verifikasi'}
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-
   const handleLogout = async () => {
     setAuthError('');
     setInfoMessage('');
-    setNeedsCaptchaOnly(false);
     await performSecureLogout();
-    void loadCaptchaChallenge();
   };
 
   const card = (
@@ -670,34 +397,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
         <div className="py-6 text-center text-sm text-[#4A5D53]">
           Memeriksa izin akses admin pada server...
         </div>
-      ) : user && needsCaptchaOnly ? (
-        <form onSubmit={handleContinueWithCaptcha} className="space-y-4">
-          <div className="rounded-xl bg-[#F3EFE6] border border-[#E6DFD0] p-3.5 text-xs text-[#163B2C] leading-relaxed">
-            Sesi aktif terdeteksi untuk <strong>{user.email}</strong>. Selesaikan verifikasi CAPTCHA
-            manual di bawah untuk membuka dasbor admin.
-          </div>
-
-          {renderManualCaptchaBox()}
-
-          <button
-            type="submit"
-            disabled={submitting || lockSecondsLeft > 0}
-            className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#163B2C] text-[#FAF8F3] text-sm font-medium hover:bg-[#1F4E3B] disabled:opacity-60 cursor-pointer"
-          >
-            <ShieldCheck className="w-4 h-4 text-[#E6C56B]" />
-            {submitting ? 'Memverifikasi...' : 'Verifikasi & Masuk Dasbor'}
-          </button>
-
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleLogout}
-            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-[#D4CBB8] text-[#163B2C] text-xs font-medium hover:bg-[#F3EFE6] cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Keluar & Ganti Akun
-          </button>
-        </form>
       ) : user && !isVerifiedAdmin ? (
         <div className="space-y-4">
           <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 text-xs sm:text-sm text-amber-900 leading-relaxed space-y-2">
@@ -792,8 +491,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
                 </button>
               </div>
             </div>
-
-            {renderManualCaptchaBox()}
 
             <button
               type="submit"

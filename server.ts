@@ -11,8 +11,6 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_SESSION_AGE_SECONDS = 2 * 60 * 60; // 2 hours
-const CAPTCHA_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const HUMAN_GATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_FAILED_ATTEMPTS = 5;
@@ -48,25 +46,12 @@ const adminApp = getApps().length
   : initializeApp({ projectId: firebaseConfig.projectId });
 const adminAuth = getAuth(adminApp);
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
-
 const SERVER_ADMIN_EMAILS = new Set(
   (process.env.ADMIN_EMAIL || 'dimasfajarnaufal@gmail.com')
     .split(',')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean),
 );
-
-interface CaptchaChallenge {
-  answer: string;
-  ip: string;
-  expiresAt: number;
-  attempts: number;
-  used: boolean;
-}
 
 interface AttemptTracker {
   failures: number;
@@ -80,27 +65,21 @@ export interface SecurityAuditEvent {
   outcome:
     | 'login_success'
     | 'login_failed'
-    | 'captcha_failed'
-    | 'bot_honeypot_blocked'
     | 'unauthorized_account'
     | 'unverified_email'
     | 'rate_limited'
     | 'session_expired'
     | 'admin_logout';
-  method: 'email' | 'google' | 'captcha' | 'session';
+  method: 'email' | 'google' | 'session';
   maskedEmail: string;
   ip: string;
   detail: string;
 }
 
-const captchaChallenges = new Map<string, CaptchaChallenge>();
-const usedHumanGateNonces = new Map<string, number>();
 const attemptTrackers = new Map<string, AttemptTracker>();
 const revokedTokenHashes = new Map<string, number>();
 const verifiedLoginSessions = new Map<string, number>();
 const securityEvents: SecurityAuditEvent[] = [];
-
-const CAPTCHA_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function getClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -137,16 +116,6 @@ function recordSecurityEvent(event: Omit<SecurityAuditEvent, 'id' | 'timestamp'>
 
 function pruneExpiredMaps(): void {
   const now = Date.now();
-  for (const [id, ch] of captchaChallenges.entries()) {
-    if (ch.expiresAt <= now || ch.used) {
-      captchaChallenges.delete(id);
-    }
-  }
-  for (const [nonce, exp] of usedHumanGateNonces.entries()) {
-    if (exp <= now) {
-      usedHumanGateNonces.delete(nonce);
-    }
-  }
   for (const [hash, exp] of revokedTokenHashes.entries()) {
     if (exp <= now) {
       revokedTokenHashes.delete(hash);
@@ -231,112 +200,6 @@ function recordFailureForIp(ip: string): {
     retryAfterSeconds: 0,
     remainingAttempts: Math.max(0, MAX_FAILED_ATTEMPTS - current.failures),
   };
-}
-
-function generateCaptchaAnswer(length = 5): string {
-  let result = '';
-  for (let i = 0; i < length; i += 1) {
-    result += CAPTCHA_CHARS[crypto.randomInt(0, CAPTCHA_CHARS.length)];
-  }
-  return result;
-}
-
-function renderCaptchaSvg(code: string): string {
-  const width = 200;
-  const height = 64;
-  const lines: string[] = [];
-  for (let i = 0; i < 6; i += 1) {
-    const x1 = crypto.randomInt(0, 40);
-    const y1 = crypto.randomInt(8, height - 8);
-    const cx = crypto.randomInt(60, 140);
-    const cy = crypto.randomInt(5, height - 5);
-    const x2 = crypto.randomInt(width - 45, width);
-    const y2 = crypto.randomInt(8, height - 8);
-    const color = i % 2 === 0 ? '#A88022' : '#4A5D53';
-    lines.push(
-      `<path d="M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}" stroke="${color}" stroke-opacity="0.45" stroke-width="1.6" fill="none" />`,
-    );
-  }
-
-  const dots: string[] = [];
-  for (let i = 0; i < 28; i += 1) {
-    const cx = crypto.randomInt(6, width - 6);
-    const cy = crypto.randomInt(6, height - 6);
-    const r = (crypto.randomInt(8, 18) / 10).toFixed(1);
-    dots.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="#163B2C" fill-opacity="0.22" />`);
-  }
-
-  const chars = code.split('').map((ch, idx) => {
-    const x = 24 + idx * 34 + crypto.randomInt(-3, 4);
-    const y = 42 + crypto.randomInt(-5, 6);
-    const angle = crypto.randomInt(-22, 23);
-    const fill = idx % 2 === 0 ? '#163B2C' : '#0F2A1F';
-    return `<text x="${x}" y="${y}" font-family="ui-monospace, Menlo, Monaco, monospace" font-size="28" font-weight="700" fill="${fill}" transform="rotate(${angle} ${x} ${y})">${ch}</text>`;
-  });
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Kode verifikasi keamanan">${[
-    '<rect width="100%" height="100%" rx="12" fill="#FAF8F3" />',
-    ...lines,
-    ...dots,
-    ...chars,
-  ].join('')}</svg>`;
-}
-
-function signHumanGateToken(ip: string): { token: string; expiresAt: number } {
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const expiresAt = Date.now() + HUMAN_GATE_TTL_MS;
-  const payload = Buffer.from(
-    JSON.stringify({ nonce, ip, exp: expiresAt }),
-    'utf8',
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-  return { token: `${payload}.${sig}`, expiresAt };
-}
-
-function verifyAndConsumeHumanGateToken(token: string, ip: string): boolean {
-  const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [payload, sig] = parts;
-  if (!payload || !sig) return false;
-
-  const expectedSig = crypto
-    .createHmac('sha256', SESSION_SECRET)
-    .update(payload)
-    .digest('base64url');
-
-  const sigBuf = Buffer.from(sig, 'utf8');
-  const expBuf = Buffer.from(expectedSig, 'utf8');
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return false;
-  }
-
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      nonce?: string;
-      ip?: string;
-      exp?: number;
-    };
-    if (
-      typeof parsed.nonce !== 'string' ||
-      typeof parsed.exp !== 'number' ||
-      parsed.exp <= Date.now()
-    ) {
-      return false;
-    }
-    if (parsed.ip !== ip) {
-      return false;
-    }
-    if (usedHumanGateNonces.has(parsed.nonce)) {
-      return false;
-    }
-    usedHumanGateNonces.set(parsed.nonce, parsed.exp);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function isDecodedTokenAuthorizedAdmin(decoded: DecodedIdToken): boolean {
@@ -499,159 +362,7 @@ export async function createApp() {
     res.json({ status: 'ok' });
   });
 
-  // 1. Issue Manual CAPTCHA challenge
-  app.get('/api/auth/captcha', (req: Request, res: Response) => {
-    pruneExpiredMaps();
-    const ip = getClientIp(req);
-    const lock = getLockStatus(ip);
-    if (lock.locked) {
-      res.status(429).json({
-        error: `Terlalu banyak percobaan gagal. Coba lagi dalam ${Math.ceil(lock.retryAfterSeconds / 60)} menit.`,
-        locked: true,
-        retryAfterSeconds: lock.retryAfterSeconds,
-      });
-      return;
-    }
-
-    if (captchaChallenges.size >= 1000) {
-      const oldestKey = captchaChallenges.keys().next().value;
-      if (oldestKey) captchaChallenges.delete(oldestKey);
-    }
-
-    const challengeId = crypto.randomBytes(16).toString('hex');
-    const answer = generateCaptchaAnswer(5);
-    const expiresAt = Date.now() + CAPTCHA_TTL_MS;
-
-    captchaChallenges.set(challengeId, {
-      answer,
-      ip,
-      expiresAt,
-      attempts: 0,
-      used: false,
-    });
-
-    res.json({
-      challengeId,
-      imageUrl: `/api/auth/captcha/image?id=${encodeURIComponent(challengeId)}`,
-      expiresAt,
-    });
-  });
-
-  // 2. Serve SVG CAPTCHA image (no answer leaked in DOM/JSON)
-  app.get('/api/auth/captcha/image', (req: Request, res: Response) => {
-    const id = typeof req.query.id === 'string' ? req.query.id : '';
-    const challenge = captchaChallenges.get(id);
-    if (!challenge || challenge.used || challenge.expiresAt <= Date.now()) {
-      res.status(404).type('text/plain').send('Challenge expired');
-      return;
-    }
-    const svg = renderCaptchaSvg(challenge.answer);
-    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-    res.send(svg);
-  });
-
-  // 3. Verify Manual CAPTCHA + honeypot -> issue single-use humanGateToken
-  app.post('/api/auth/captcha/verify', (req: Request, res: Response) => {
-    pruneExpiredMaps();
-    const ip = getClientIp(req);
-    const lock = getLockStatus(ip);
-    if (lock.locked) {
-      res.status(429).json({
-        verified: false,
-        locked: true,
-        retryAfterSeconds: lock.retryAfterSeconds,
-        error: `Terlalu banyak percobaan gagal. Tunggu ${Math.ceil(lock.retryAfterSeconds / 60)} menit sebelum mencoba lagi.`,
-      });
-      return;
-    }
-
-    const body = (req.body ?? {}) as {
-      challengeId?: unknown;
-      answer?: unknown;
-      honeypot?: unknown;
-    };
-
-    if (typeof body.honeypot === 'string' && body.honeypot.trim().length > 0) {
-      const updatedLock = recordFailureForIp(ip);
-      recordSecurityEvent({
-        outcome: 'bot_honeypot_blocked',
-        method: 'captcha',
-        maskedEmail: '-',
-        ip,
-        detail: 'Pengiriman otomatis terdeteksi melalui field perangkap bot.',
-      });
-      res.status(403).json({
-        verified: false,
-        locked: updatedLock.locked,
-        retryAfterSeconds: updatedLock.retryAfterSeconds,
-        error: 'Verifikasi manusia ditolak.',
-      });
-      return;
-    }
-
-    const challengeId = typeof body.challengeId === 'string' ? body.challengeId.trim() : '';
-    const rawAnswer = typeof body.answer === 'string' ? body.answer.trim().toUpperCase() : '';
-    const challenge = captchaChallenges.get(challengeId);
-
-    if (!challenge || challenge.used || challenge.expiresAt <= Date.now()) {
-      res.status(400).json({
-        verified: false,
-        expired: true,
-        error: 'Kode CAPTCHA sudah kedaluwarsa. Silakan muat ulang kode baru.',
-      });
-      return;
-    }
-
-    if (!rawAnswer || rawAnswer.length < 4 || rawAnswer.length > 10) {
-      res.status(400).json({
-        verified: false,
-        error: 'Masukkan 5 karakter kode CAPTCHA yang terlihat pada gambar.',
-      });
-      return;
-    }
-
-    challenge.attempts += 1;
-    const expectedBuf = Buffer.from(challenge.answer, 'utf8');
-    const actualBuf = Buffer.from(rawAnswer, 'utf8');
-    const matched =
-      expectedBuf.length === actualBuf.length &&
-      crypto.timingSafeEqual(expectedBuf, actualBuf);
-
-    if (!matched) {
-      const updatedLock = recordFailureForIp(ip);
-      if (challenge.attempts >= 3) {
-        challenge.used = true;
-      }
-      recordSecurityEvent({
-        outcome: 'captcha_failed',
-        method: 'captcha',
-        maskedEmail: '-',
-        ip,
-        detail: `Kode CAPTCHA tidak cocok (sisa percobaan: ${updatedLock.remainingAttempts}).`,
-      });
-      res.status(updatedLock.locked ? 429 : 400).json({
-        verified: false,
-        locked: updatedLock.locked,
-        retryAfterSeconds: updatedLock.retryAfterSeconds,
-        remainingAttempts: updatedLock.remainingAttempts,
-        expired: challenge.used,
-        error: updatedLock.locked
-          ? 'Terlalu banyak percobaan salah. Akses login dikunci sementara selama 15 menit.'
-          : 'Kode CAPTCHA tidak sesuai. Silakan periksa kembali.',
-      });
-      return;
-    }
-
-    challenge.used = true;
-    const gate = signHumanGateToken(ip);
-    res.json({
-      verified: true,
-      humanGateToken: gate.token,
-      expiresAt: gate.expiresAt,
-    });
-  });
-
-  // 4. Login Attempt Status & Brute-Force Monitoring
+  // Login attempt status and brute-force monitoring
   app.get('/api/auth/attempt-status', (req: Request, res: Response) => {
     pruneExpiredMaps();
     const ip = getClientIp(req);
@@ -690,7 +401,7 @@ export async function createApp() {
     res.status(updatedLock.locked ? 429 : 200).json(updatedLock);
   });
 
-  // 5. Server-side Admin Session Verification (Firebase verifyIdToken + Custom Claims / Server Allowlist)
+  // Server-side Admin Session Verification (Firebase verifyIdToken + Custom Claims / Server Allowlist)
   app.post(
     '/api/admin/verify-session',
     verifyAdminBearerToken,
@@ -701,7 +412,6 @@ export async function createApp() {
       const body = (req.body ?? {}) as {
         mode?: unknown;
         method?: unknown;
-        humanGateToken?: unknown;
       };
       const mode = body.mode === 'login' ? 'login' : 'refresh';
       const method = body.method === 'google' ? 'google' : 'email';
@@ -711,27 +421,21 @@ export async function createApp() {
       const sessionKey = `${decoded.uid}:${authTimeSec}`;
 
       if (mode === 'login') {
-        const gateToken =
-          typeof body.humanGateToken === 'string' ? body.humanGateToken.trim() : '';
-        if (!gateToken || !verifyAndConsumeHumanGateToken(gateToken, ip)) {
-          recordSecurityEvent({
-            outcome: 'captcha_failed',
-            method,
-            maskedEmail: maskEmail(decoded.email),
-            ip,
-            detail: 'Login tanpa token verifikasi manusia (CAPTCHA) yang valid ditolak.',
-          });
-          res.status(403).json({
+        const lock = getLockStatus(ip);
+        if (lock.locked) {
+          res.status(429).json({
             authorized: false,
-            code: 'CAPTCHA_REQUIRED',
-            error: 'Verifikasi CAPTCHA manusia diperlukan sebelum membuka dasbor admin.',
+            code: 'RATE_LIMITED',
+            error: `Terlalu banyak percobaan gagal. Coba lagi dalam ${Math.ceil(lock.retryAfterSeconds / 60)} menit.`,
+            retryAfterSeconds: lock.retryAfterSeconds,
           });
           return;
         }
+      }
 
-        // Clear failure counter and register CAPTCHA-verified session on server
+      verifiedLoginSessions.set(sessionKey, sessionExpiresAtMs);
+      if (mode === 'login') {
         attemptTrackers.delete(ip);
-        verifiedLoginSessions.set(sessionKey, sessionExpiresAtMs);
         recordSecurityEvent({
           outcome: 'login_success',
           method,
@@ -742,16 +446,6 @@ export async function createApp() {
               ? 'Login admin berhasil (Custom Claim terverifikasi).'
               : 'Login admin berhasil (sesi server terverifikasi).',
         });
-      } else {
-        const existingExp = verifiedLoginSessions.get(sessionKey);
-        if (!existingExp || existingExp <= Date.now()) {
-          res.status(403).json({
-            authorized: false,
-            code: 'CAPTCHA_REQUIRED',
-            error: 'Sesi memerlukan verifikasi CAPTCHA manusia terlebih dahulu.',
-          });
-          return;
-        }
       }
 
       res.json({
@@ -764,7 +458,7 @@ export async function createApp() {
     },
   );
 
-  // 6. Protected Admin Security Monitoring Logs
+  // Protected Admin Security Monitoring Logs
   app.get(
     '/api/admin/security-logs',
     verifyAdminBearerToken,
@@ -777,8 +471,8 @@ export async function createApp() {
       if (!existingExp || existingExp <= Date.now()) {
         res.status(403).json({
           authorized: false,
-          code: 'CAPTCHA_REQUIRED',
-          error: 'Verifikasi CAPTCHA manusia diperlukan untuk mengakses log keamanan.',
+          code: 'SESSION_NOT_VERIFIED',
+          error: 'Sesi admin belum diverifikasi.',
         });
         return;
       }
@@ -793,7 +487,7 @@ export async function createApp() {
     },
   );
 
-  // 7. Secure Logout (Revoke active Bearer token in server revocation cache)
+  // Secure Logout (Revoke active Bearer token in server revocation cache)
   app.post('/api/admin/logout', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization;
     const ip = getClientIp(req);
@@ -820,6 +514,10 @@ export async function createApp() {
       }
     }
     res.json({ ok: true });
+  });
+
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint tidak ditemukan.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {

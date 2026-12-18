@@ -1177,10 +1177,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <tbody className="divide-y divide-[#ECE6D8]">
                       {securityEvents.slice(0, 10).map((ev) => {
                         const isRisk =
-                          ev.outcome === 'bot_honeypot_blocked' ||
                           ev.outcome === 'rate_limited' ||
                           ev.outcome === 'unauthorized_account' ||
-                          ev.outcome === 'captcha_failed' ||
                           ev.outcome === 'login_failed';
                         return (
                           <tr key={ev.id}>
