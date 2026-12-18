@@ -14,7 +14,14 @@ import {
 import { fetchActiveProducts, fetchPublicWhatsAppNumber } from './lib/firestoreService';
 import { Product, ProductId } from './types/commerce';
 
+function isAdminPath(pathname: string): boolean {
+  const basePath = import.meta.env.BASE_URL;
+  const appPath = pathname.slice(basePath === '/' ? 0 : basePath.length - 1);
+  return appPath.startsWith('/admin');
+}
+
 export default function App() {
+  const [adminNotice, setAdminNotice] = useState(() => isAdminPath(window.location.pathname));
   const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [whatsappNumber, setWhatsappNumber] = useState(DEFAULT_STORE_SETTINGS.whatsappNumber);
@@ -41,6 +48,12 @@ export default function App() {
   useEffect(() => {
     void loadPublicData();
   }, [loadPublicData]);
+
+  useEffect(() => {
+    const handlePopState = () => setAdminNotice(isAdminPath(window.location.pathname));
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   const scrollToSection = (sectionId: string) => {
     const el = document.getElementById(sectionId);
@@ -69,6 +82,23 @@ export default function App() {
     unitPrice: activeSelectedProduct?.price ?? 38000,
     isRecommended: selectionSource === 'rekomendasi',
   });
+
+  if (adminNotice) {
+    return (
+      <main className="min-h-screen flex flex-col items-center justify-center gap-4 bg-[#FBFAF7] px-6 text-center text-[#17241D]">
+        <h1 className="font-display text-3xl">Panel Admin belum tersedia</h1>
+        <p className="max-w-lg text-sm leading-6 text-[#526158]">
+          Panel Admin memerlukan backend server dan belum dapat digunakan di GitHub Pages.
+        </p>
+        <a
+          href={import.meta.env.BASE_URL}
+          className="rounded-full bg-[#143628] px-5 py-3 text-sm font-medium text-[#FBFAF7]"
+        >
+          Kembali ke toko
+        </a>
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FBFAF7] text-[#17241D] pb-16 md:pb-0">
@@ -165,6 +195,12 @@ export default function App() {
               className="hover:text-[#FBFAF7] transition-colors"
             >
               Rekomendasi
+            </a>
+            <a
+              href={`${import.meta.env.BASE_URL}admin`}
+              className="hover:text-[#FBFAF7] transition-colors"
+            >
+              Panel Admin <span className="text-[10px] text-[#D6D1C4]">(belum tersedia)</span>
             </a>
           </div>
         </div>
