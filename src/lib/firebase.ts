@@ -17,8 +17,6 @@ const configuredSiteKey =
   firebaseConfig.recaptchaSiteKey?.trim() ||
   '';
 
-export const appCheckEnabled = Boolean(configuredSiteKey);
-
 if (typeof window !== 'undefined' && configuredSiteKey) {
   initializeAppCheck(app, {
     provider: new ReCaptchaV3Provider(configuredSiteKey),

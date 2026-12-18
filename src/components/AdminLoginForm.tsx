@@ -13,16 +13,13 @@ import {
   LogIn,
   LogOut,
   Mail,
-  ShieldAlert,
   X,
 } from 'lucide-react';
 import { BRAND_LOGO_IMAGE } from '../data/catalogDefaults';
-import { apiUrl } from '../lib/adminApi';
 import { auth, googleProvider } from '../lib/firebase';
 import {
-  performSecureLogout,
-  reportFailedLoginAttempt,
-  verifyAdminSessionWithServer,
+  checkUserAdminAccess,
+  signOutCurrentUser,
 } from '../lib/firestoreService';
 
 interface AdminLoginFormProps {
@@ -32,12 +29,6 @@ interface AdminLoginFormProps {
   onBackToStore?: () => void;
   onClose?: () => void;
   onSuccess?: () => void;
-}
-
-function formatCountdown(totalSeconds: number): string {
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
@@ -57,44 +48,11 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
   const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
   const [checkingAccess, setCheckingAccess] = useState(Boolean(user));
 
-  const [lockSecondsLeft, setLockSecondsLeft] = useState(0);
-
   useEffect(() => {
     if (sessionNotice) {
       setInfoMessage(sessionNotice);
     }
   }, [sessionNotice]);
-
-  useEffect(() => {
-    if (lockSecondsLeft <= 0) return;
-    const timer = window.setInterval(() => {
-      setLockSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [lockSecondsLeft]);
-
-  const loadLoginAttemptStatus = async () => {
-    try {
-      const statusRes = await fetch(apiUrl('/api/auth/attempt-status'));
-      if (statusRes.ok) {
-        const statusData = (await statusRes.json()) as {
-          locked?: boolean;
-          retryAfterSeconds?: number;
-        };
-        if (statusData.locked && Number(statusData.retryAfterSeconds) > 0) {
-          setLockSecondsLeft(Number(statusData.retryAfterSeconds));
-          return;
-        }
-      }
-      setLockSecondsLeft(0);
-    } catch {
-      setAuthError('Gagal memeriksa status pembatasan login dari server.');
-    }
-  };
-
-  useEffect(() => {
-    void loadLoginAttemptStatus();
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -104,12 +62,9 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       return;
     }
     setCheckingAccess(true);
-    void verifyAdminSessionWithServer(user, { mode: 'refresh' }).then((res) => {
+    void checkUserAdminAccess(user).then((authorized) => {
       if (!active) return;
-      setIsVerifiedAdmin(res.authorized);
-      if (!res.authorized && res.error) {
-        setAuthError(res.error);
-      }
+      setIsVerifiedAdmin(authorized);
       setCheckingAccess(false);
     });
     return () => {
@@ -154,31 +109,10 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
       : 'Terjadi kendala saat proses masuk.';
   };
 
-  const safelyReportFailedLoginAttempt = async (
-    params: Parameters<typeof reportFailedLoginAttempt>[0],
-  ) => {
-    try {
-      return await reportFailedLoginAttempt(params);
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Backend keamanan tidak dapat dihubungi.';
-      console.error('Gagal mencatat percobaan login:', error);
-      setAuthError(`Backend keamanan gagal mencatat percobaan login: ${message}`);
-      return null;
-    }
-  };
-
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
     setInfoMessage('');
-
-    if (lockSecondsLeft > 0) {
-      setAuthError(
-        `Login dikunci sementara (${formatCountdown(lockSecondsLeft)}) karena terlalu banyak percobaan gagal.`,
-      );
-      return;
-    }
 
     const cleanEmail = email.trim();
     if (!cleanEmail || !password) {
@@ -189,46 +123,19 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     setSubmitting(true);
     try {
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      const verification = await verifyAdminSessionWithServer(cred.user, {
-        mode: 'login',
-        method: 'email',
-        forceTokenRefresh: true,
-      });
-
-      if (!verification.authorized) {
-        const outcome =
-          verification.code === 'EMAIL_NOT_VERIFIED'
-            ? 'unverified_email'
-            : 'unauthorized_account';
-        const lockInfo = await safelyReportFailedLoginAttempt({
-          email: cred.user.email ?? cleanEmail,
-          outcome,
-          method: 'email',
-          reason: verification.error ?? 'Akses admin ditolak.',
-        });
-        if (!lockInfo) return;
-        if (lockInfo.locked) {
-          setLockSecondsLeft(lockInfo.retryAfterSeconds);
-        }
-        setAuthError(verification.error ?? 'Akun tidak memiliki otorisasi admin.');
+      if (!(await checkUserAdminAccess(cred.user))) {
+        setAuthError(
+          cred.user.emailVerified
+            ? 'Akun tidak memiliki otorisasi admin.'
+            : 'Email akun belum terverifikasi.',
+        );
         return;
       }
 
       setPassword('');
       onSuccess?.();
     } catch (err) {
-      const msg = mapFirebaseAuthError(err);
-      const lockInfo = await safelyReportFailedLoginAttempt({
-        email: cleanEmail,
-        outcome: 'login_failed',
-        method: 'email',
-        reason: msg,
-      });
-      if (!lockInfo) return;
-      if (lockInfo.locked) {
-        setLockSecondsLeft(lockInfo.retryAfterSeconds);
-      }
-      setAuthError(msg);
+      setAuthError(mapFirebaseAuthError(err));
     } finally {
       setSubmitting(false);
     }
@@ -238,61 +145,21 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     setAuthError('');
     setInfoMessage('');
 
-    if (lockSecondsLeft > 0) {
-      setAuthError(
-        `Login dikunci sementara (${formatCountdown(lockSecondsLeft)}) karena terlalu banyak percobaan gagal.`,
-      );
-      return;
-    }
-
     setSubmitting(true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      const verification = await verifyAdminSessionWithServer(cred.user, {
-        mode: 'login',
-        method: 'google',
-        forceTokenRefresh: true,
-      });
-
-      if (!verification.authorized) {
-        const outcome =
-          verification.code === 'EMAIL_NOT_VERIFIED'
-            ? 'unverified_email'
-            : 'unauthorized_account';
-        const lockInfo = await safelyReportFailedLoginAttempt({
-          email: cred.user.email,
-          outcome,
-          method: 'google',
-          reason: verification.error ?? 'Akses admin Google ditolak.',
-        });
-        if (!lockInfo) return;
-        if (lockInfo.locked) {
-          setLockSecondsLeft(lockInfo.retryAfterSeconds);
-        }
-        setAuthError(verification.error ?? 'Akun Google tidak memiliki izin admin.');
+      if (!(await checkUserAdminAccess(cred.user))) {
+        setAuthError(
+          cred.user.emailVerified
+            ? 'Akun tidak memiliki otorisasi admin.'
+            : 'Email akun belum terverifikasi.',
+        );
         return;
       }
 
       onSuccess?.();
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      const msg = mapFirebaseAuthError(err);
-      if (code !== 'auth/popup-blocked' && code !== 'auth/popup-closed-by-user') {
-        const lockInfo = await safelyReportFailedLoginAttempt({
-          email: '',
-          outcome: 'login_failed',
-          method: 'google',
-          reason: msg,
-        });
-        if (!lockInfo) return;
-        if (lockInfo.locked) {
-          setLockSecondsLeft(lockInfo.retryAfterSeconds);
-        }
-      }
-      setAuthError(msg);
+      setAuthError(mapFirebaseAuthError(err));
     } finally {
       setSubmitting(false);
     }
@@ -318,7 +185,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
   const handleLogout = async () => {
     setAuthError('');
     setInfoMessage('');
-    await performSecureLogout();
+    await signOutCurrentUser();
   };
 
   const card = (
@@ -359,22 +226,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
         )}
       </div>
 
-      {lockSecondsLeft > 0 && (
-        <div
-          role="alert"
-          className="mb-4 rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-900 flex items-start gap-2.5 leading-relaxed"
-        >
-          <ShieldAlert className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-semibold">Akses Login Dikunci Sementara</p>
-            <p>
-              Terlalu banyak percobaan gagal. Coba lagi dalam{' '}
-              <span className="font-mono font-semibold">{formatCountdown(lockSecondsLeft)}</span>.
-            </p>
-          </div>
-        </div>
-      )}
-
       {authError && (
         <div
           role="alert"
@@ -395,7 +246,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
 
       {user && checkingAccess ? (
         <div className="py-6 text-center text-sm text-[#4A5D53]">
-          Memeriksa izin akses admin pada server...
+          Memeriksa izin akses admin di Firebase...
         </div>
       ) : user && !isVerifiedAdmin ? (
         <div className="space-y-4">
@@ -451,7 +302,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
                   type="email"
                   required
                   autoComplete="email"
-                  disabled={lockSecondsLeft > 0}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="Masukkan Email"
@@ -474,7 +324,6 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
                   type={showPassword ? 'text' : 'password'}
                   required
                   autoComplete="current-password"
-                  disabled={lockSecondsLeft > 0}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Masukkan kata sandi"
@@ -494,7 +343,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
 
             <button
               type="submit"
-              disabled={submitting || lockSecondsLeft > 0}
+              disabled={submitting}
               className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#163B2C] text-[#FAF8F3] text-sm font-medium hover:bg-[#1F4E3B] active:scale-[0.98] disabled:opacity-60 transition-all cursor-pointer"
             >
               <LogIn className="w-4 h-4 text-[#E6C56B]" />
@@ -510,7 +359,7 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
 
           <button
             type="button"
-            disabled={submitting || lockSecondsLeft > 0}
+            disabled={submitting}
             onClick={handleGoogleLogin}
             className="w-full min-h-[46px] inline-flex items-center justify-center gap-2.5 px-5 py-3 rounded-xl border border-[#D4CBB8] bg-[#FAF8F3] text-[#163B2C] text-sm font-medium hover:bg-[#F3EFE6] active:scale-[0.98] disabled:opacity-60 transition-all cursor-pointer"
           >
