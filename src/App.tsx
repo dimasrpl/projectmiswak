@@ -1,8 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { User, onAuthStateChanged } from 'firebase/auth';
-import { ShieldCheck } from 'lucide-react';
-import { AdminLoginForm } from './components/AdminLoginForm';
-import { AdminPage } from './components/AdminPage';
 import { CatalogSection } from './components/CatalogSection';
 import { EducationSection } from './components/EducationSection';
 import { HeroSection } from './components/HeroSection';
@@ -15,22 +11,10 @@ import {
   DEFAULT_STORE_SETTINGS,
   buildQuickWhatsAppOrderUrl,
 } from './data/catalogDefaults';
-import { auth } from './lib/firebase';
-import {
-  checkUserAdminAccess,
-  fetchActiveProducts,
-  fetchPublicWhatsAppNumber,
-} from './lib/firestoreService';
+import { fetchActiveProducts, fetchPublicWhatsAppNumber } from './lib/firestoreService';
 import { Product, ProductId } from './types/commerce';
 
-function getRouteFromPath(pathname: string): 'store' | 'admin' {
-  const basePath = import.meta.env.BASE_URL;
-  const appPath = pathname.slice(basePath === '/' ? 0 : basePath.length - 1);
-  return appPath.startsWith('/admin') ? 'admin' : 'store';
-}
-
 export default function App() {
-  const [route, setRoute] = useState<'store' | 'admin'>(() => getRouteFromPath(window.location.pathname));
   const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [whatsappNumber, setWhatsappNumber] = useState(DEFAULT_STORE_SETTINGS.whatsappNumber);
@@ -38,10 +22,6 @@ export default function App() {
   const [selectedProductId, setSelectedProductId] = useState<ProductId>('miswak-regular');
   const [selectedColor, setSelectedColor] = useState<string>('Bening');
   const [selectionSource, setSelectionSource] = useState<'pilihan' | 'rekomendasi'>('pilihan');
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
-  const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
-
   const loadPublicData = useCallback(async () => {
     setLoadingProducts(true);
     try {
@@ -61,41 +41,6 @@ export default function App() {
   useEffect(() => {
     void loadPublicData();
   }, [loadPublicData]);
-
-  useEffect(() => {
-    const handlePopState = () => {
-      setRoute(getRouteFromPath(window.location.pathname));
-    };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setCurrentUser(u);
-      void checkUserAdminAccess(u).then((allowed) => {
-        setIsAuthorizedAdmin(allowed);
-      });
-    });
-    return unsub;
-  }, []);
-
-  const navigateTo = (target: 'store' | 'admin') => {
-    const nextPath = target === 'admin' ? `${import.meta.env.BASE_URL}admin` : import.meta.env.BASE_URL;
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
-    }
-    setRoute(target);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleAdminEntryClick = () => {
-    if (isAuthorizedAdmin) {
-      navigateTo('admin');
-      return;
-    }
-    setShowAdminLoginModal(true);
-  };
 
   const scrollToSection = (sectionId: string) => {
     const el = document.getElementById(sectionId);
@@ -124,15 +69,6 @@ export default function App() {
     unitPrice: activeSelectedProduct?.price ?? 38000,
     isRecommended: selectionSource === 'rekomendasi',
   });
-
-  if (route === 'admin') {
-    return (
-      <AdminPage
-        onBackToStore={() => navigateTo('store')}
-        onProductsChanged={() => void loadPublicData()}
-      />
-    );
-  }
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FBFAF7] text-[#17241D] pb-16 md:pb-0">
@@ -230,32 +166,9 @@ export default function App() {
             >
               Rekomendasi
             </a>
-            <a
-              href={`${import.meta.env.BASE_URL}admin`}
-              onClick={(e) => {
-                e.preventDefault();
-                handleAdminEntryClick();
-              }}
-              className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#E6C56B]/40 text-[#E6C56B] hover:bg-[#E6C56B] hover:text-[#0D251B] active:scale-95 transition-all font-medium"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-              <span>Panel Admin</span>
-            </a>
           </div>
         </div>
       </footer>
-
-      {showAdminLoginModal && (
-        <AdminLoginForm
-          mode="modal"
-          user={currentUser}
-          onClose={() => setShowAdminLoginModal(false)}
-          onSuccess={() => {
-            setShowAdminLoginModal(false);
-            navigateTo('admin');
-          }}
-        />
-      )}
     </div>
   );
 }
