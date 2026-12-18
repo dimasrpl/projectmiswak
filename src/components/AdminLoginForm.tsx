@@ -87,6 +87,10 @@ export const AdminLoginForm: React.FC<AdminLoginFormProps> = ({
     if (code === 'auth/popup-closed-by-user') {
       return 'Jendela login Google ditutup sebelum proses selesai.';
     }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+      return `Domain "${host}" belum diizinkan untuk login Google di Firebase Authentication. Tambahkan "${host}" di Firebase Console → Authentication → Settings → Authorized domains (atau gunakan login Email & Kata Sandi).`;
+    }
     return err instanceof Error
       ? `Gagal masuk: ${err.message}`
       : 'Terjadi kendala saat proses masuk.';
