@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { User, onAuthStateChanged, signOut } from 'firebase/auth';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User, onAuthStateChanged } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
@@ -35,17 +36,22 @@ import {
   formatDateString,
   formatRupiah,
   getTotalProductStock,
+  sanitizeImageUrl,
 } from '../data/catalogDefaults';
-import { auth } from '../lib/firebase';
+import { appCheckEnabled, auth } from '../lib/firebase';
 import {
+  SecurityAuditEvent,
   addIncomingJapanStock,
-  checkUserAdminAccess,
   ensureInitialCatalogAndSettings,
   fetchAdminDashboardData,
+  fetchAdminSecurityLogs,
+  getVerifiedAdminSessionExpiresAt,
+  performSecureLogout,
   saveStoreSettings,
   seedDemoData,
   updateOrderStatusWithStock,
   updateProductDetails,
+  verifyAdminSessionWithServer,
 } from '../lib/firestoreService';
 import {
   Order,
@@ -99,6 +105,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [user, setUser] = useState<User | null>(null);
   const [adminAccessChecked, setAdminAccessChecked] = useState(false);
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState('');
+  const lastActivityRef = useRef<number>(Date.now());
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dasbor');
   const [loading, setLoading] = useState(false);
@@ -111,6 +119,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [orders, setOrders] = useState<Order[]>([]);
   const [stockLogs, setStockLogs] = useState<StockLog[]>([]);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
+  const [securityEvents, setSecurityEvents] = useState<SecurityAuditEvent[]>([]);
+  const [activeLockouts, setActiveLockouts] = useState(0);
 
   // Order filter
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'Semua'>('Semua');
@@ -144,16 +154,72 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       if (!u) {
         setIsAuthorizedAdmin(false);
         setAdminAccessChecked(true);
+        setSecurityEvents([]);
         return;
       }
       setAdminAccessChecked(false);
-      void checkUserAdminAccess(u).then((allowed) => {
-        setIsAuthorizedAdmin(allowed);
+      void verifyAdminSessionWithServer(u, { mode: 'refresh' }).then((res) => {
+        if (res.authorized) {
+          lastActivityRef.current = Date.now();
+          setIsAuthorizedAdmin(true);
+          setSessionNotice('');
+        } else {
+          setIsAuthorizedAdmin(false);
+          if (res.code === 'SESSION_EXPIRED') {
+            setSessionNotice(
+              'Sesi login admin telah kedaluwarsa (batas maksimal 2 jam). Silakan masuk kembali.',
+            );
+            void performSecureLogout();
+          }
+        }
         setAdminAccessChecked(true);
       });
     });
     return unsub;
   }, []);
+
+  // Enforce 15-minute idle timeout and 2-hour max session expiration
+  useEffect(() => {
+    if (!isAuthorizedAdmin) return;
+    lastActivityRef.current = Date.now();
+    const IDLE_LIMIT_MS = 15 * 60 * 1000;
+
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'keydown',
+      'click',
+      'scroll',
+      'touchstart',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, markActivity, { passive: true }));
+
+    const checker = window.setInterval(() => {
+      const now = Date.now();
+      const idleExpired = now - lastActivityRef.current >= IDLE_LIMIT_MS;
+      const serverExp = getVerifiedAdminSessionExpiresAt();
+      const sessionExpired = serverExp > 0 && now >= serverExp;
+
+      if (idleExpired || sessionExpired) {
+        setIsAuthorizedAdmin(false);
+        setSecurityEvents([]);
+        setSessionNotice(
+          idleExpired
+            ? 'Sesi admin berakhir otomatis karena tidak ada aktivitas selama 15 menit.'
+            : 'Sesi login admin berakhir (batas maksimal 2 jam). Silakan masuk kembali.',
+        );
+        void performSecureLogout();
+      }
+    }, 30000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, markActivity));
+      window.clearInterval(checker);
+    };
+  }, [isAuthorizedAdmin]);
 
   const syncDraftsFromProducts = useCallback((prods: Product[]) => {
     const next: typeof productDrafts = {};
@@ -178,12 +244,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     try {
       await ensureInitialCatalogAndSettings();
       if (!auth.currentUser) return;
-      const data = await fetchAdminDashboardData();
+      const [data, logsData] = await Promise.all([
+        fetchAdminDashboardData(),
+        fetchAdminSecurityLogs(),
+      ]);
       if (!auth.currentUser) return;
       setProducts(data.products);
       setOrders(data.orders);
       setStockLogs(data.stockLogs);
       setSettings(data.settings);
+      setSecurityEvents(logsData.events);
+      setActiveLockouts(logsData.activeLockouts);
       syncDraftsFromProducts(data.products);
       if (data.products.length > 0) {
         const currentProd = data.products.find((p) => p.id === stockProductId) ?? data.products[0];
@@ -211,7 +282,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   const handleLogout = async () => {
     setIsAuthorizedAdmin(false);
-    await signOut(auth);
+    setSecurityEvents([]);
+    setSessionNotice('Anda telah keluar secara aman dari sesi admin.');
+    await performSecureLogout();
   };
 
   // --- Computed 30-day metrics & ROP ---
@@ -468,7 +541,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       <AdminLoginForm
         mode="page"
         user={user}
+        sessionNotice={sessionNotice}
         onBackToStore={onBackToStore}
+        onSuccess={() => {
+          lastActivityRef.current = Date.now();
+          setSessionNotice('');
+          setIsAuthorizedAdmin(true);
+          setAdminAccessChecked(true);
+        }}
       />
     );
   }
@@ -1047,6 +1127,95 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 ))}
               </div>
             </div>
+
+            {/* Security Monitoring & Session Hardening Summary */}
+            <div className="bg-white border border-[#E6DFD0] rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-lg sm:text-xl font-semibold text-[#163B2C] inline-flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-[#A88022]" />
+                    Monitoring Keamanan Login & Sesi
+                  </h3>
+                  <p className="text-xs text-[#596D62] mt-0.5">
+                    Verifikasi token server, CAPTCHA manual anti-bot, batas sesi idle 15 menit /
+                    maksimal 2 jam, dan penguncian otomatis percobaan gagal.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-2.5 py-1 rounded-lg border border-[#E6DFD0] bg-[#FAF8F3] text-[#163B2C] font-medium">
+                    App Check:{' '}
+                    {appCheckEnabled ? 'Aktif (reCAPTCHA v3)' : 'Siap (Perlu Site Key)'}
+                  </span>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg border font-medium ${
+                      activeLockouts > 0
+                        ? 'border-red-200 bg-red-50 text-red-800'
+                        : 'border-[#E6DFD0] bg-[#FAF8F3] text-[#163B2C]'
+                    }`}
+                  >
+                    IP Terkunci: {activeLockouts}
+                  </span>
+                </div>
+              </div>
+
+              {securityEvents.length === 0 ? (
+                <p className="text-xs text-[#596D62] py-4 text-center">
+                  Belum ada aktivitas autentikasi tercatat pada sesi server saat ini.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs sm:text-sm text-left">
+                    <thead>
+                      <tr className="border-b border-[#E6DFD0] text-xs text-[#596D62]">
+                        <th className="py-2 pr-3 font-medium">Waktu</th>
+                        <th className="py-2 px-3 font-medium">Status</th>
+                        <th className="py-2 px-3 font-medium">Metode</th>
+                        <th className="py-2 px-3 font-medium">Akun</th>
+                        <th className="py-2 pl-3 font-medium">Keterangan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#ECE6D8]">
+                      {securityEvents.slice(0, 10).map((ev) => {
+                        const isRisk =
+                          ev.outcome === 'bot_honeypot_blocked' ||
+                          ev.outcome === 'rate_limited' ||
+                          ev.outcome === 'unauthorized_account' ||
+                          ev.outcome === 'captcha_failed' ||
+                          ev.outcome === 'login_failed';
+                        return (
+                          <tr key={ev.id}>
+                            <td className="py-2.5 pr-3 font-mono text-xs text-[#596D62] whitespace-nowrap">
+                              {new Date(ev.timestamp).toLocaleTimeString('id-ID', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit',
+                              })}
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                  isRisk ? 'text-red-700' : 'text-[#163B2C]'
+                                }`}
+                              >
+                                {isRisk && <ShieldAlert className="w-3.5 h-3.5" />}
+                                {ev.outcome}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 uppercase font-mono text-[11px] text-[#4A5D53]">
+                              {ev.method}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-xs text-[#163B2C]">
+                              {ev.maskedEmail}
+                            </td>
+                            <td className="py-2.5 pl-3 text-xs text-[#4A5D53]">{ev.detail}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1502,7 +1671,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
                     <div className="aspect-[4/3] rounded-xl overflow-hidden border border-[#E6DFD0] bg-[#FAF8F3]">
                       <img
-                        src={draft.imageUrl}
+                        src={sanitizeImageUrl(draft.imageUrl)}
                         alt={prod.name}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"

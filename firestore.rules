@@ -24,14 +24,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isPrimaryAdmin() {
+    function isAdmin() {
       return isSignedIn()
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'dimasfajarnaufal@gmail.com';
-    }
-
-    function isAdmin() {
-      return isPrimaryAdmin();
+        && (
+          request.auth.token.get('admin', false) == true
+          || request.auth.token.get('role', '') == 'admin'
+          || request.auth.token.email == 'dimasfajarnaufal@gmail.com'
+        );
     }
 
     function isValidDateString(d) {
@@ -67,6 +67,7 @@ service cloud.firestore {
         && data.highlights[0] is string && data.highlights[0].size() <= 160
         && data.price is int && data.price >= 1000 && data.price <= 10000000
         && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 500
+        && data.imageUrl.matches('^(/assets/|/src/assets/|https://).+')
         && data.colors is list && data.colors.size() >= 1 && data.colors.size() <= 10
         && data.colors[0] is string && data.colors[0].size() >= 2 && data.colors[0].size() <= 40
         && data.stockByColor is map
@@ -168,9 +169,9 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // Katalog Produk: publik boleh baca dan daftar produk aktif; admin boleh kelola penuh
+    // Katalog Produk: publik boleh baca dan daftar produk aktif saja; admin boleh kelola penuh
     match /products/{productId} {
-      allow get: if isValidId(productId);
+      allow get: if isAdmin() || (isValidId(productId) && resource != null && resource.data.isActive == true);
       allow list: if resource.data.isActive == true;
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
@@ -195,13 +196,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(orderId);
     }
 
-    // Riwayat Keluar-Masuk Stok: khusus admin
+    // Riwayat Keluar-Masuk Stok: khusus admin, bersifat append-only (tidak dapat diubah/dihapus)
     match /stockLogs/{logId} {
       allow get: if isAdmin() && isValidId(logId);
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(logId) && isValidStockLog(incoming());
-      allow update: if false;
-      allow delete: if isAdmin() && isValidId(logId);
+      allow update, delete: if false;
     }
 
     // Pengaturan Operasional Toko (ROP & WhatsApp): khusus admin

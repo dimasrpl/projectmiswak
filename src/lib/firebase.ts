@@ -1,12 +1,35 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
+import {
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+// Activate Firebase App Check automatically when a reCAPTCHA v3 site key is configured.
+const configuredSiteKey =
+  (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY as string | undefined)?.trim() ||
+  firebaseConfig.recaptchaSiteKey?.trim() ||
+  '';
+
+export const appCheckEnabled = Boolean(configuredSiteKey);
+
+if (typeof window !== 'undefined' && configuredSiteKey) {
+  initializeAppCheck(app, {
+    provider: new ReCaptchaV3Provider(configuredSiteKey),
+    isTokenAutoRefreshEnabled: true,
+  });
+}
+
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+void setPersistence(auth, browserSessionPersistence);
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
